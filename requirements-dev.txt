@@ -1,0 +1,3 @@
+-r requirements.txt
+# Only needed for the exhaustive LP reference solver used in the optimiser tests.
+scipy==1.18.1

@@ -1,0 +1,171 @@
+{
+  "info": {
+    "name": "Fuel Route Planner",
+    "description": "Run the collection in order against the local Django server. Open map_url from the Chicago–Denver response to view the saved plan.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health and station coverage",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/health/"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Station index is ready', () => {",
+              "  pm.response.to.have.status(200);",
+              "  const health = pm.response.json();",
+              "  pm.expect(health.status).to.eql('ok');",
+              "  pm.expect(health.stations.located_high_confidence).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Chicago to Denver — purchases and map",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/route-plan/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Denver, CO\",\n  \"geometry\": \"none\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Route includes purchases and a saved map', () => {",
+              "  pm.response.to.have.status(200);",
+              "  const plan = pm.response.json();",
+              "  pm.expect(plan.map_url).to.be.a('string');",
+              "  pm.expect(plan.fuel_plan.number_of_stops).to.be.above(0);",
+              "  pm.expect(plan.meta.external_calls.routing).to.be.at.most(2);",
+              "  pm.expect(plan.meta.external_calls.geocoding).to.eql(0);",
+              "  plan.fuel_plan.stops.forEach(stop => pm.expect(stop.location_confidence).to.eql('high'));",
+              "});",
+              "pm.test('Purchases reconcile with the fuel ledger', () => {",
+              "  const fuel = pm.response.json().fuel_plan;",
+              "  const ending = fuel.starting_fuel_gallons + fuel.fuel_purchased_gallons - fuel.fuel_consumed_gallons;",
+              "  pm.expect(ending).to.be.closeTo(fuel.ending_fuel_gallons, 0.01);",
+              "  pm.expect(fuel.ending_fuel_gallons).to.be.at.least(2.5);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Repeat Chicago to Denver — route cache",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/route-plan/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Denver, CO\",\n  \"geometry\": \"none\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Repeating the previous request makes no routing calls', () => {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.json().meta.external_calls.routing).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Houston to San Antonio — short trip",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/route-plan/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Houston, TX\",\n  \"finish\": \"San Antonio, TX\",\n  \"geometry\": \"none\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Starting tank covers the trip', () => {",
+              "  pm.response.to.have.status(200);",
+              "  const fuel = pm.response.json().fuel_plan;",
+              "  pm.expect(fuel.number_of_stops).to.eql(0);",
+              "  pm.expect(fuel.total_fuel_cost_usd).to.eql(0);",
+              "  pm.expect(fuel.fuel_consumed_gallons).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Toronto coordinates — rejected",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/route-plan/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": {\n    \"lat\": 43.6532,\n    \"lon\": -79.3832\n  },\n  \"finish\": \"Chicago, IL\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Endpoint outside the supported US area is rejected', () => {",
+              "  pm.response.to.have.status(422);",
+              "  pm.expect(pm.response.json().error.code).to.eql('unsupported_location');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

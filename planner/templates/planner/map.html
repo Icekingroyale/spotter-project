@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fuel Route Planner</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%231f6feb'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    :root { --bg:#f7f7f5; --panel:#fff; --ink:#1d1d1f; --muted:#6b6b70; --accent:#1f6feb; --line:#e3e3e0; --bad:#b42318; }
+    * { box-sizing: border-box; }
+    body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+    .wrap { display:grid; grid-template-columns:380px 1fr; height:100vh; }
+    aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:16px; }
+    h1 { font-size:18px; margin:0 0 12px; }
+    form { display:grid; gap:8px; margin-bottom:12px; }
+    label { font-size:12px; color:var(--muted); }
+    input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+    button { padding:9px 12px; border:0; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:wait; }
+    .kpis { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0; }
+    .kpi { border:1px solid var(--line); border-radius:8px; padding:8px; }
+    .kpi b { display:block; font-size:18px; }
+    .kpi span { font-size:12px; color:var(--muted); }
+    ol { padding-left:18px; margin:0; }
+    li { margin-bottom:10px; }
+    .muted { color:var(--muted); font-size:12px; }
+    .err { color:var(--bad); white-space:pre-wrap; }
+    #map { height:100vh; }
+    @media (max-width:800px) { .wrap { grid-template-columns:1fr; height:auto; } #map { height:60vh; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <aside>
+    <h1>Fuel Route Planner</h1>
+    <form id="f">
+      <div><label for="start">Start</label><input id="start" name="start" value="Chicago, IL" required></div>
+      <div><label for="finish">Finish</label><input id="finish" name="finish" value="Denver, CO" required></div>
+      <button id="go" type="submit">Plan route</button>
+      <div class="muted">"City, ST", "lat,lon" or an address. Calls <code>/api/v1/route-plan/</code>.</div>
+    </form>
+    <div id="out" aria-live="polite">{% if map_link_expired %}<p class="err">This saved route has expired. Enter your start and finish to plan it again.</p>{% endif %}</div>
+  </aside>
+  <div id="map"></div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+{{ tiles|json_script:"tiles-config" }}
+{% if saved_plan %}{{ saved_plan|json_script:"saved-plan" }}{% endif %}
+<script>
+const map = L.map('map').setView([39.5, -98.35], 4);
+// Tile source comes from settings.MAP_TILES (env: MAP_TILE_URL / MAP_TILE_ATTRIBUTION).
+const tiles = JSON.parse(document.getElementById('tiles-config').textContent);
+L.tileLayer(tiles.URL, {maxZoom: 18, attribution: tiles.ATTRIBUTION}).addTo(map);
+let layer = L.layerGroup().addTo(map);
+const $ = (id) => document.getElementById(id);
+const savedPlan = $('saved-plan') ? JSON.parse($('saved-plan').textContent) : null;
+const planOptions = savedPlan ? {
+  corridor_miles: savedPlan.assumptions.corridor_miles,
+  min_confidence: savedPlan.assumptions.min_location_confidence,
+  stop_penalty_usd: savedPlan.assumptions.stop_penalty_usd,
+} : {};
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = (v) => '$' + Number(v).toFixed(2);
+
+async function plan(start, finish) {
+  $('go').disabled = true; $('out').innerHTML = '<p class="muted">Planning…</p>';
+  try {
+    const r = await fetch('/api/v1/route-plan/', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({start, finish, ...planOptions})});
+    const data = await r.json();
+    if (!r.ok) { $('out').innerHTML = '<p class="err">' + esc(data.error?.message || r.statusText) + '\n' +
+      esc(JSON.stringify(data.error?.details ?? {}, null, 1)) + '</p>'; return; }
+    render(data);
+  } catch (e) { $('out').innerHTML = '<p class="err">' + esc(e) + '</p>'; }
+  finally { $('go').disabled = false; }
+}
+
+function render(d) {
+  layer.clearLayers();
+  const line = L.geoJSON(d.route.geometry, {style: {color: '#1f6feb', weight: 4}}).addTo(layer);
+  L.circleMarker([d.start.lat, d.start.lon], {radius: 7, color: '#067647'}).bindPopup('Start: ' + esc(d.start.label)).addTo(layer);
+  L.circleMarker([d.finish.lat, d.finish.lon], {radius: 7, color: '#b42318'}).bindPopup('Finish: ' + esc(d.finish.label)).addTo(layer);
+  const fp = d.fuel_plan;
+  fp.stops.forEach(s => {
+    L.marker([s.location.lat, s.location.lon]).bindPopup(
+      `<b>${s.sequence}. ${esc(s.name)}</b><br>${esc(s.address)}, ${esc(s.city)} ${esc(s.state)}<br>` +
+      `$${s.price_per_gallon.toFixed(3)}/gal · ${s.gallons_purchased.toFixed(1)} gal · ${money(s.cost_usd)}<br>` +
+      `<span class="muted">mile ${s.route_mile} · location ${esc(s.location_confidence)}</span>`).addTo(layer);
+  });
+  map.fitBounds(line.getBounds(), {padding: [20, 20]});
+  $('out').innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><b>${money(fp.total_fuel_cost_usd)}</b><span>fuel purchased cost</span></div>
+      <div class="kpi"><b>${d.route.distance_miles.toLocaleString()} mi</b><span>${d.route.duration_hours} h driving</span></div>
+      <div class="kpi"><b>${fp.fuel_purchased_gallons.toFixed(1)} gal</b><span>purchased</span></div>
+      <div class="kpi"><b>${fp.fuel_consumed_gallons.toFixed(1)} gal</b><span>consumed</span></div>
+    </div>
+    <p class="muted">${fp.number_of_stops} stop(s) · ${d.optimization.corridor_stations_considered} corridor stations ·
+      ${d.meta.external_calls.total} external call(s) during planning · ${d.meta.timings_ms.total_ms} ms</p>
+    <ol>${fp.stops.map(s => `<li><b>${esc(s.name)}</b> — ${esc(s.city)}, ${esc(s.state)}<br>
+      mile ${s.route_mile} · $${s.price_per_gallon.toFixed(3)}/gal · ${s.gallons_purchased.toFixed(1)} gal (${s.fill_type}) · ${money(s.cost_usd)}</li>`).join('')}</ol>
+    <p class="muted">${esc(d.optimization.optimality)}</p>`;
+}
+
+$('f').addEventListener('submit', (e) => { e.preventDefault(); plan($('start').value, $('finish').value); });
+const qs = new URLSearchParams(location.search);
+if (savedPlan) {
+  $('start').value = savedPlan.start.query; $('finish').value = savedPlan.finish.query;
+  render(savedPlan);
+} else if (qs.get('start') && qs.get('finish')) {
+  $('start').value = qs.get('start'); $('finish').value = qs.get('finish');
+  plan(qs.get('start'), qs.get('finish'));
+}
+</script>
+</body>
+</html>

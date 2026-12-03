@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.cache/
+db.sqlite3
+.env
+data/raw/
+.playwright-mcp/
+.DS_Store
+*.zip
+dist/
